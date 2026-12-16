@@ -34,9 +34,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("KeyKeyWin")]
 [assembly: AssemblyProduct("KeyKey for Windows 11")]
 [assembly: AssemblyCopyright("KeyKeyWin created by Keith Li. MIT License.")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyInformationalVersion("1.0.1-win11-2026")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyInformationalVersion("1.0.2-win11-2026")]
 
 namespace KeyKeyInstaller
 {
@@ -1533,7 +1533,7 @@ namespace KeyKeyInstaller
             private void ApplyLocalization()
             {
                 Text = T("安裝 KeyKey for Windows 11", "安装 KeyKey for Windows 11", "KeyKey for Windows 11 Setup");
-                _lblBannerTitle.Text = "KeyKey for Windows 11  (v1.0.1)";
+                _lblBannerTitle.Text = "KeyKey for Windows 11  (v1.0.2)";
                 _lblBannerSub.Text = T(
                     "向經典 KeyKey 致敬 — 粵語優先的全套繁體中文輸入法",
                     "向经典 KeyKey 致敬 — 粤语优先的全套繁体中文输入法",
@@ -1544,7 +1544,7 @@ namespace KeyKeyInstaller
                     "欢迎安装 KeyKey！安装完成后按 Win + Space 即可切换使用，无需重新登录。",
                     "Welcome to KeyKey! After setup completes, press Win + Space to start typing immediately — no sign-out required.");
                 _txtLicense.Text = T(
-                    "KeyKey for Windows 11（v1.0.1）\r\n" +
+                    "KeyKey for Windows 11（v1.0.2）\r\n" +
                     "KeyKeyWin 由 Keith Li 創作\r\n" +
                     "授權條款：MIT 開源軟件（完全離線、零追蹤、無廣告）\r\n\r\n" +
                     "為香港及經典 KeyKey 愛好者精心打造：\r\n" +
@@ -1558,7 +1558,7 @@ namespace KeyKeyInstaller
                     "• Jackchows 香港倉頡五代碼表（MIT）及 OpenVanilla 倉頡／速成三代與注音碼表（MIT）\r\n" +
                     "• McBopomofo 繁體中文語料庫（MIT）、OpenFormosa 雙詞語料（CC0-1.0）及 OpenCC 繁簡詞表（Apache-2.0）",
 
-                    "KeyKey for Windows 11（v1.0.1）\r\n" +
+                    "KeyKey for Windows 11（v1.0.2）\r\n" +
                     "KeyKeyWin 由 Keith Li 创作\r\n" +
                     "许可协议：MIT 开源软件（完全离线、零追踪、无广告）\r\n\r\n" +
                     "为香港及经典 KeyKey 爱好者重新打造：\r\n" +
@@ -1572,7 +1572,7 @@ namespace KeyKeyInstaller
                     "• Jackchows 香港仓颉五代码表（MIT）及 OpenVanilla 仓颉／速成三代与注音码表（MIT）\r\n" +
                     "• McBopomofo 繁体中文语料库（MIT）、OpenFormosa 双词语料（CC0-1.0）及 OpenCC 繁简词表（Apache-2.0）",
 
-                    "KeyKey for Windows 11 (v1.0.1)\r\n" +
+                    "KeyKey for Windows 11 (v1.0.2)\r\n" +
                     "KeyKeyWin created by Keith Li\r\n" +
                     "License: MIT Open-Source Software (100% offline, zero telemetry)\r\n\r\n" +
                     "Crafted for Hong Kong typists and longtime KeyKey fans:\r\n" +
