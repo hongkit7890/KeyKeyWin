@@ -887,6 +887,11 @@ impl EngineRuntime {
         module_id == "SmartMandarin" || module_id == "MandarinPinyin"
     }
 
+    fn is_cangjie_module(module_id: &str) -> bool {
+        module_id.eq_ignore_ascii_case("Generic-cj-cin")
+            || module_id.eq_ignore_ascii_case("Generic-cj5-hk-cin")
+    }
+
     fn smart_mandarin_config(&self) -> SmartMandarinConfig {
         self.smart_mandarin_config_for("SmartMandarin")
     }
@@ -929,8 +934,10 @@ impl EngineRuntime {
                 root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
         }
         // Mandarin Pinyin is always Hanyu Pinyin Latin letters (普通話拼音), regardless of plist.
+        // Space selects the highlighted candidate (pinyin IM expectation) rather than paging.
         if module_id == "MandarinPinyin" {
             cfg.layout = KeyboardLayout::HanyuPinyin;
+            cfg.use_space_as_first_candidate = true;
         }
         cfg
     }
@@ -1098,8 +1105,7 @@ impl EngineRuntime {
             && eff_pat
                 .chars()
                 .any(|c| Some(c) == cfg.match_one_char || Some(c) == cfg.match_zero_or_more_char);
-        let is_cangjie = module_id.eq_ignore_ascii_case("Generic-cj-cin")
-            || module_id.eq_ignore_ascii_case("Generic-cj5-hk-cin");
+        let is_cangjie = Self::is_cangjie_module(module_id);
         let is_stroke5 = module_id.eq_ignore_ascii_case("Generic-stroke5-cin");
         // Never allow an all-wildcard query (e.g., lone `*` in Cangjie 5) to trigger an unbounded
         // full-table scan + Win32 CP950 check on the UI thread.
@@ -2222,6 +2228,9 @@ impl EngineSession {
                         &mut rt.user_cache,
                     );
                     self.state_changed = true;
+                    if self.active_im == "MandarinPinyin" {
+                        self.sync_mandarin_pinyin_live_candidates(rt);
+                    }
                     true
                 } else {
                     false
@@ -2413,7 +2422,9 @@ impl EngineSession {
         let handled = match active.as_str() {
             "SmartCantonese" => self.handle_smart_cantonese_key(rt, key_code, ov_modifiers),
             id if EngineRuntime::is_smart_mandarin_family(id) => {
-                self.handle_smart_mandarin_key(rt, key_code, ov_modifiers)
+                let h = self.handle_smart_mandarin_key(rt, key_code, ov_modifiers);
+                self.sync_mandarin_pinyin_live_candidates(rt);
+                h
             }
             "TraditionalMandarin" => {
                 self.handle_traditional_mandarin_key(rt, key_code, ov_modifiers)
@@ -2421,6 +2432,41 @@ impl EngineSession {
             _ => self.handle_generic_cin_key(rt, &active, key_code, ov_modifiers),
         };
         self.snapshot(rt, handled)
+    }
+
+    /// MandarinPinyin keeps a live Smart candidate list whenever composed syllables are present
+    /// and no incomplete reading is in progress (same expectation as Cangjie/Cantonese live panels).
+    fn sync_mandarin_pinyin_live_candidates(&mut self, rt: &EngineRuntime) {
+        if self.active_im != "MandarinPinyin" {
+            return;
+        }
+        if !self.bpmf.is_empty() || self.smart.is_empty() || self.smart.is_marking() {
+            if matches!(self.candidates, CandidateState::Smart(_)) {
+                self.close_candidates();
+            }
+            return;
+        }
+        let choices = self
+            .smart
+            .collect_candidates(&rt.lexicon, &rt.user_cache);
+        if choices.is_empty() {
+            if matches!(self.candidates, CandidateState::Smart(_)) {
+                self.close_candidates();
+            }
+            return;
+        }
+        let cfg = rt.smart_mandarin_config_for(&self.active_im);
+        self.candidates = CandidateState::Smart(choices);
+        self.cand_sel_keys = cfg.selection_keys.clone();
+        let pc = self.page_count().max(1);
+        if self.cand_page >= pc {
+            self.cand_page = pc - 1;
+        }
+        let cur_len = self.current_page_len().max(1);
+        if self.cand_highlight >= cur_len {
+            self.cand_highlight = cur_len - 1;
+        }
+        self.state_changed = true;
     }
 
     fn handle_evaluator_key(&mut self, rt: &EngineRuntime, key_code: u32) -> bool {
@@ -3134,6 +3180,12 @@ impl EngineSession {
                 Some(true)
             }
             KEY_RETURN => {
+                // MandarinPinyin live list: Enter commits the whole phrase (numbers/Space pick).
+                if self.active_im == "MandarinPinyin"
+                    && matches!(self.candidates, CandidateState::Smart(_))
+                {
+                    return None;
+                }
                 let global = self.cand_page * self.per_page() + self.cand_highlight;
                 Some(self.apply_candidate_index(rt, global))
             }
@@ -3158,12 +3210,17 @@ impl EngineSession {
                     module_id,
                     ..
                 } => {
+                    let is_cangjie = EngineRuntime::is_cangjie_module(module_id);
                     let is_stroke5 = module_id.eq_ignore_ascii_case("Generic-stroke5-cin");
                     let single_item = items.len() == 1;
                     let is_live = *live_compose;
                     let send_first_one_page =
                         rt.generic_im_config(module_id).send_first_with_space_one_page;
-                    if (is_live && is_stroke5) || (is_live && single_item) {
+                    // Cangjie: Space always commits the highlighted candidate (never pages).
+                    if is_cangjie
+                        || (is_live && is_stroke5)
+                        || (is_live && single_item)
+                    {
                         let global = self.cand_page * self.per_page() + self.cand_highlight;
                         Some(self.apply_candidate_index(rt, global))
                     } else if self.cand_sel_keys.first() == Some(&' ') {
@@ -3289,6 +3346,12 @@ impl EngineSession {
             KEY_DELETE => Some(self.handle_candidate_delete_or_exclude(rt)),
             KEY_BACKSPACE if ctrl && !alt => Some(self.handle_candidate_delete_or_exclude(rt)),
             KEY_BACKSPACE => {
+                // MandarinPinyin live list: Backspace edits the composer instead of only dismissing.
+                if self.active_im == "MandarinPinyin"
+                    && matches!(self.candidates, CandidateState::Smart(_))
+                {
+                    return None;
+                }
                 self.close_candidates();
                 self.state_changed = true;
                 Some(true)
@@ -3296,6 +3359,15 @@ impl EngineSession {
             c if !ctrl && !alt && (33..=126).contains(&c) => {
                 let raw_ch = c as u8 as char;
                 let ch = raw_ch.to_ascii_lowercase();
+                // MandarinPinyin live list stays non-modal for further Hanyu Pinyin letters so
+                // composing can continue; tone digits remain selection keys while the list is open.
+                if self.active_im == "MandarinPinyin"
+                    && matches!(self.candidates, CandidateState::Smart(_))
+                    && raw_ch.is_ascii_alphabetic()
+                {
+                    self.close_candidates();
+                    return None;
+                }
                 // Inspect Generic .cin metadata before selkey matching so:
                 // 1) Shift + Alpha commits lowercase English in case-insensitive tables even when
                 //    `%selkey` contains alphabetic keys (e.g. `%selkey asdfghjkl`), and
@@ -5225,6 +5297,12 @@ impl EngineSession {
             self.finalize_commit(rt, &cands[0]);
             return;
         }
+        let mut cands = cands;
+        let sel_keys = Self::generic_selection_keys(cin, cfg);
+        // Cangjie 3/5: keep a single candidate page so Space always commits instead of paging.
+        if EngineRuntime::is_cangjie_module(module_id) && cands.len() > sel_keys.len() {
+            cands.truncate(sel_keys.len().max(1));
+        }
         let query_key = EngineRuntime::normalize_generic_query_key(module_id, cin, &pat);
         self.candidates = CandidateState::Generic {
             items: cands,
@@ -5233,7 +5311,7 @@ impl EngineSession {
             query_key,
             is_wildcard,
         };
-        self.cand_sel_keys = Self::generic_selection_keys(cin, cfg);
+        self.cand_sel_keys = sel_keys;
         self.cand_page = 0;
         self.cand_highlight = 0;
         self.state_changed = true;
@@ -7080,10 +7158,18 @@ aA 大小混合
         sess.handle_ov_key(&mut rt, b'?' as u32, MOD_SHIFT, "");
         let wc_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
         assert_eq!(wc_commit.committed_text, "明");
-        // Type 'a' (live prefix panel [日, 曰, 明]) -> Space locks -> ',' auto-commits 日＋，
+        // Type 'a' (live prefix panel [日, 曰, 明]) -> Space commits 日; ',' then commits ，
         sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
-        let panel = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
-        assert!(panel.candidate_visible);
+        let space_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(
+            space_commit.committed_text, "日",
+            "Cangjie Space must commit highlighted candidate, not lock/page"
+        );
+        assert!(!space_commit.candidate_visible);
+        let comma = sess.handle_ov_key(&mut rt, b',' as u32, 0, "");
+        assert_eq!(comma.committed_text, "，");
+        // Live panel + punctuation still auto-commits highlighted + punct in one step.
+        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
         let auto_commit = sess.handle_ov_key(&mut rt, b',' as u32, 0, "");
         assert_eq!(auto_commit.committed_text, "日，");
         assert!(!auto_commit.candidate_visible);
@@ -7100,11 +7186,10 @@ aA 大小混合
         assert_eq!(rt.locale(), "zh_HK");
         assert_eq!(rt.symbol_categories()[0].name, "常用標點");
 
-        // Open Generic candidate panel + Ctrl+, routes through candidate panel preserving highlight
+        // Open live Cangjie panel, highlight 曰, Ctrl+, commits highlight + punct
         sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
-        let panel2 = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        let panel2 = sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
         assert!(panel2.candidate_visible);
-        sess.handle_ov_key(&mut rt, KEY_DOWN, 0, "");
         let ctrl_panel_commit = sess.handle_ov_key(&mut rt, b',' as u32, MOD_CTRL, "");
         assert_eq!(ctrl_panel_commit.committed_text, "曰，");
         assert!(!ctrl_panel_commit.candidate_visible);
@@ -8278,10 +8363,11 @@ go 哥
         fs::create_dir_all(data_dir.join("Databases")).unwrap();
         fs::create_dir_all(&user_dir).unwrap();
 
-        // Cangjie key `o` (人): exact `人`, common prefix `你`/`係`, uncommon rare extension.
+        // Cangjie key `o` (人): exact `人`, common prefix `你`/`係`, uncommon rare extension,
+        // plus enough extra prefix hits to exceed one page (must still truncate to a single page).
         let cj5 = CinTable::parse_str(
             "Generic-cj5-hk-cin",
-            "%gen_inp\n%ename Cangjie5HK\n%tcname 倉頡五代（香港）\n%selkey 1234567890\n%keyname begin\no 人\nn 弓\nf 火\nh 竹\nv 女\n%keyname end\n%chardef begin\no 人\nonf 你\nohvf 係\nozzz 𨋢\n%chardef end\n",
+            "%gen_inp\n%ename Cangjie5HK\n%tcname 倉頡五代（香港）\n%selkey 1234567890\n%keyname begin\no 人\nn 弓\nf 火\nh 竹\nv 女\n%keyname end\n%chardef begin\no 人\nonf 你\nohvf 係\nozzz 𨋢\noa 企\nob 仰\noc 伙\nod 休\noe 伸\nof 位\nog 住\noi 佇\noj 侘\nok 佬\nol 佰\nom 佳\n%chardef end\n",
         )
         .unwrap();
         let cj3 = CinTable::parse_str(
@@ -8328,7 +8414,8 @@ go 哥
                 .any(|m| m.identifier == "MandarinPinyin" && m.localized_name == "普通話拼音")
         );
 
-        // 1. Cangjie 5: typing `o` (人) live-lists exact → common → uncommon.
+        // 1. Cangjie 5: typing `o` (人) live-lists exact → common → uncommon on a single page;
+        //    Space commits the highlighted candidate (never pages).
         assert!(rt.set_primary_input_method("Generic-cj5-hk-cin"));
         let mut sess = EngineSession::new();
         sess.activate(&mut rt);
@@ -8338,38 +8425,64 @@ go 哥
             "Cangjie 5 must auto-compose prefix candidates on `o`, got {:?}",
             o_panel.candidates
         );
+        assert_eq!(
+            o_panel.page_count, 1,
+            "Cangjie candidates must be a single page, got page_count={}",
+            o_panel.page_count
+        );
+        assert!(
+            o_panel.candidates.len() <= o_panel.selection_keys.len(),
+            "Cangjie must truncate to one page of selkeys; got {} cands / {} keys",
+            o_panel.candidates.len(),
+            o_panel.selection_keys.len()
+        );
         assert_eq!(o_panel.candidates[0], "人", "exact match must rank first");
         let pos_ni = o_panel.candidates.iter().position(|c| c == "你").unwrap();
         let pos_hai = o_panel.candidates.iter().position(|c| c == "係").unwrap();
-        let pos_rare = o_panel.candidates.iter().position(|c| c == "𨋢").unwrap();
         assert!(
-            pos_ni > 0 && pos_hai > 0 && pos_ni.min(pos_hai) < pos_rare,
-            "common prefix chars must precede uncommon; got {:?}",
+            pos_ni > 0 && pos_hai > 0,
+            "common prefix chars must appear after exact; got {:?}",
             o_panel.candidates
         );
-        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        let o_space = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(
+            o_space.committed_text, "人",
+            "Cangjie 5 Space must commit highlighted 人, got {:?}",
+            o_space
+        );
+        assert!(!o_space.candidate_visible);
 
-        // 2. Cangjie 3: same live prefix behavior on `o`.
+        // 2. Cangjie 3: same live prefix + Space-commit behavior on `o`.
         assert!(rt.set_primary_input_method("Generic-cj-cin"));
         sess.deactivate(&mut rt);
         sess.activate(&mut rt);
         let o3 = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
         assert!(
             o3.candidate_visible
+                && o3.page_count == 1
                 && o3.candidates.first().map(|s| s.as_str()) == Some("人")
                 && o3.candidates.iter().any(|c| c == "你"),
-            "Cangjie 3 prefix panel must list exact 人 then prefix 你; got {:?}",
+            "Cangjie 3 prefix panel must be one page with exact 人 then prefix 你; got {:?}",
             o3.candidates
         );
-        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+        let o3_space = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        assert_eq!(o3_space.committed_text, "人");
+        assert!(!o3_space.candidate_visible);
 
-        // 3. Mandarin Pinyin IM: Hanyu Pinyin `ni3` commits 你.
+        // 3. Mandarin Pinyin IM: live candidates while composing; Enter commits 你.
         assert!(rt.set_primary_input_method("MandarinPinyin"));
         sess.deactivate(&mut rt);
         sess.activate(&mut rt);
-        for b in b"ni3" {
-            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
-        }
+        sess.handle_ov_key(&mut rt, b'n' as u32, 0, "");
+        sess.handle_ov_key(&mut rt, b'i' as u32, 0, "");
+        let py_live = sess.handle_ov_key(&mut rt, b'3' as u32, 0, "");
+        assert!(
+            py_live.candidate_visible
+                && !py_live.candidates.is_empty()
+                && py_live.composing_text.contains('你'),
+            "MandarinPinyin must show candidates while composing after `ni3`, got composing='{}' cands={:?}",
+            py_live.composing_text, py_live.candidates
+        );
         let py = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
         assert_eq!(
             py.committed_text, "你",
