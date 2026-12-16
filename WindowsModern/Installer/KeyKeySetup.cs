@@ -1071,6 +1071,7 @@ namespace KeyKeyInstaller
             private RadioButton _rbCj3;
             private RadioButton _rbStroke5;
             private RadioButton _rbBpmf;
+            private RadioButton _rbPinyin;
             private GroupBox _grpTheme;
             private RadioButton _rbThemeAuto;
             private RadioButton _rbThemeClassic;
@@ -1416,9 +1417,10 @@ namespace KeyKeyInstaller
                 pStack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
                 _grpIm = new WinFormsDpiHelper.WidthAwareGroupBox { Dock = DockStyle.Top, AutoSize = true, Padding = SPad(12, 8, 12, 10), Margin = SPad(0, 0, 0, 10) };
-                var imGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 4 };
+                var imGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 5 };
                 imGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
                 imGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+                imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 imGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -1431,6 +1433,7 @@ namespace KeyKeyInstaller
                 _rbCj3 = new RadioButton { AutoSize = true, Margin = SPad(4, 3, 8, 3) };
                 _rbStroke5 = new RadioButton { AutoSize = true, Margin = SPad(4, 3, 8, 3) };
                 _rbBpmf = new RadioButton { AutoSize = true, Margin = SPad(4, 3, 8, 3) };
+                _rbPinyin = new RadioButton { AutoSize = true, Margin = SPad(4, 3, 8, 3) };
                 imGrid.Controls.Add(_rbYale, 0, 0);
                 imGrid.Controls.Add(_rbJyutping, 1, 0);
                 imGrid.Controls.Add(_rbQuick5, 0, 1);
@@ -1439,6 +1442,7 @@ namespace KeyKeyInstaller
                 imGrid.Controls.Add(_rbCj3, 1, 2);
                 imGrid.Controls.Add(_rbStroke5, 0, 3);
                 imGrid.Controls.Add(_rbBpmf, 1, 3);
+                imGrid.Controls.Add(_rbPinyin, 0, 4);
                 _grpIm.Controls.Add(imGrid);
                 pStack.Controls.Add(_grpIm, 0, 0);
 
@@ -1590,6 +1594,7 @@ namespace KeyKeyInstaller
                 _rbCj3.Text = T("倉頡三代（經典 KeyKey）", "仓颉三代（经典 KeyKey）", "Cangjie 3 (Classic KeyKey)");
                 _rbStroke5.Text = T("五筆畫（hspnz / 粵語 wsadz）", "五笔画（hspnz / 粤语 wsadz）", "5-Stroke (hspnz / Cantonese wsadz)");
                 _rbBpmf.Text = T("好打注音 (Smart Phonetic)", "好打注音 (Smart Phonetic)", "Smart Bopomofo Phonetic");
+                _rbPinyin.Text = T("普通話拼音 (Mandarin Pinyin)", "普通话拼音 (Mandarin Pinyin)", "Mandarin Pinyin (Hanyu)");
 
                 _grpTheme.Text = T("候選字視窗配色風格", "候选字窗口配色风格", "Candidate Window Theme");
                 _rbThemeAuto.Text = T("Windows 11 自動深淺色 (Fluent Auto)", "Windows 11 自动深浅色 (Fluent Auto)", "Windows 11 Auto Light/Dark (Fluent)");
@@ -1841,6 +1846,7 @@ namespace KeyKeyInstaller
                 else if (_rbCj3.Checked) { primaryIm = "Generic-cj-cin"; cantoScheme = ""; }
                 else if (_rbStroke5.Checked) { primaryIm = "Generic-stroke5-cin"; cantoScheme = ""; }
                 else if (_rbBpmf.Checked) { primaryIm = "SmartMandarin"; cantoScheme = ""; }
+                else if (_rbPinyin.Checked) { primaryIm = "MandarinPinyin"; cantoScheme = ""; }
 
                 string themeMode = _rbThemeClassic.Checked ? "Classic" : "Auto";
                 string userCfgDir = Path.Combine(_callerAppData, "KeyKey");

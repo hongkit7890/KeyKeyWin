@@ -468,11 +468,12 @@ namespace KeyKeyPreferences
             }
             else if (lower.Contains("cj") && lower.EndsWith("cin"))
             {
+                // Cangjie 3/5: live prefix candidates while radicals are incomplete (pinyin-style).
                 defMaxLen = "5";
                 defCommitAtMax = false;
                 defDynamicFreq = false;
-                defClearOnError = true;
-                defAutoCompose = false;
+                defClearOnError = false;
+                defAutoCompose = true;
                 defMatchOne = "?";
                 defMatchMore = "*";
                 seedCangjieExtras = true;
@@ -809,6 +810,7 @@ namespace KeyKeyPreferences
                 "Generic-cj-cin",
                 "Generic-stroke5-cin",
                 "SmartMandarin",
+                "MandarinPinyin",
                 "TraditionalMandarin"
             };
             List<CinTableInfo> remainingCins = DiscoverInstalledGenericCins(userDir);
