@@ -3180,6 +3180,9 @@ std::wstring KeyKeyTextService::currentModeBadgeGlyph() const {
     if (im.find("cj") != std::string::npos) {
         return L"\u5009";
     }
+    if (im == "MandarinPinyin") {
+        return L"\u62FC"; // 拼
+    }
     if (im.find("Mandarin") != std::string::npos) {
         return L"\u6CE8";
     }

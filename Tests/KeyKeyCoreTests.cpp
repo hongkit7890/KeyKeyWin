@@ -267,8 +267,10 @@ int main(int argc, char* argv[]) {
 
         auto s = rtReload.createSession();
         s->activate();
-        KeyKeyStepResult rBefore = s->handleOVKey('a', 0);
-        Expect(!rBefore.candidateVisible, "Cangjie default ComposeWhileTyping=false does not auto-open candidate panel on 'a'");
+        // Default Cangjie ComposeWhileTyping=true: typing a radical opens live prefix candidates.
+        KeyKeyStepResult rDefault = s->handleOVKey('a', 0);
+        Expect(rDefault.candidateVisible && !rDefault.candidates.empty(),
+               "Cangjie default ComposeWhileTyping=true auto-opens candidate panel on 'a'");
         s->clearComposition();
 
         Sleep(30);
@@ -286,7 +288,8 @@ int main(int argc, char* argv[]) {
             std::ofstream ofs(cjPlist, std::ios::binary);
             ofs << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                 << "<plist version=\"1.0\">\n<dict>\n"
-                << "  <key>ComposeWhileTyping</key><string>true</string>\n"
+                << "  <key>ComposeWhileTyping</key><string>false</string>\n"
+                << "  <key>ClearReadingBufferAtCompositionError</key><string>true</string>\n"
                 << "  <key>MatchOneChar</key><string>?</string>\n"
                 << "  <key>MatchZeroOrMoreChar</key><string>*</string>\n"
                 << "</dict>\n</plist>\n";
@@ -297,8 +300,8 @@ int main(int argc, char* argv[]) {
         Expect(rtReload.appearanceSettings().horizontalCandidatePanel,
                "Same-second loader plist hot-reload updates OneDimensionalCandidatePanelStyle=horizontal");
         KeyKeyStepResult rAfter = s->handleOVKey('a', 0);
-        Expect(rAfter.candidateVisible && !rAfter.candidates.empty(),
-               "Same-second module plist hot-reload applies ComposeWhileTyping=true and auto-opens candidate panel");
+        Expect(!rAfter.candidateVisible,
+               "Same-second module plist hot-reload applies ComposeWhileTyping=false and keeps candidate panel closed");
         s->deactivate();
     }
 

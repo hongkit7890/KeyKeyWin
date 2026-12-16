@@ -31,6 +31,9 @@
 #ifndef KEYKEY_IM_SMART_MANDARIN
 #define KEYKEY_IM_SMART_MANDARIN "SmartMandarin"
 #endif
+#ifndef KEYKEY_IM_MANDARIN_PINYIN
+#define KEYKEY_IM_MANDARIN_PINYIN "MandarinPinyin"
+#endif
 #ifndef KEYKEY_IM_TRADITIONAL_MANDARIN
 #define KEYKEY_IM_TRADITIONAL_MANDARIN "TraditionalMandarin"
 #endif

@@ -282,9 +282,10 @@ impl GenericImConfig {
                 use_encoding: String::new(),
             }
         } else if lower.contains("cj") && lower.ends_with("cin") {
+            // Cangjie 3/5: live prefix candidates (like pinyin) while radicals are incomplete.
             Self {
-                compose_while_typing: false,
-                clear_reading_on_error: true,
+                compose_while_typing: true,
+                clear_reading_on_error: false,
                 should_commit_at_max_radical_length: false,
                 use_dynamic_frequency: false,
                 match_one_char: Some('?'),
@@ -548,6 +549,11 @@ impl EngineRuntime {
             .pick("好打注音", "好打注音", "Smart Phonetic")
             .to_string();
         push_im(&mut list, "SmartMandarin", smart_name);
+
+        let pinyin_name = ui_loc
+            .pick("普通話拼音", "普通话拼音", "Mandarin Pinyin")
+            .to_string();
+        push_im(&mut list, "MandarinPinyin", pinyin_name);
 
         let trad_name = ui_loc
             .pick("傳統注音", "传统注音", "Traditional Phonetic")
@@ -877,9 +883,26 @@ impl EngineRuntime {
         cfg
     }
 
+    fn is_smart_mandarin_family(module_id: &str) -> bool {
+        module_id == "SmartMandarin" || module_id == "MandarinPinyin"
+    }
+
     fn smart_mandarin_config(&self) -> SmartMandarinConfig {
+        self.smart_mandarin_config_for("SmartMandarin")
+    }
+
+    fn smart_mandarin_config_for(&self, module_id: &str) -> SmartMandarinConfig {
         let mut cfg = SmartMandarinConfig::default();
-        if let Some(root) = self.module_plist_root("SmartMandarin") {
+        let root = self
+            .module_plist_root(module_id)
+            .or_else(|| {
+                if module_id == "MandarinPinyin" {
+                    self.module_plist_root("SmartMandarin")
+                } else {
+                    None
+                }
+            });
+        if let Some(root) = root {
             if let Some(ln) = root.get_str("KeyboardLayout") {
                 cfg.layout = KeyboardLayout::from_name(ln);
                 cfg.selection_keys = cfg.layout.default_selection_keys().chars().collect();
@@ -904,6 +927,10 @@ impl EngineRuntime {
                 root.get_bool("UseSpaceAsFirstCandidateSelectionKey", false);
             cfg.shift_key_always_commit_uppercase =
                 root.get_bool("ShiftKeyAlwaysCommitUppercaseCharacters", false);
+        }
+        // Mandarin Pinyin is always Hanyu Pinyin Latin letters (普通話拼音), regardless of plist.
+        if module_id == "MandarinPinyin" {
+            cfg.layout = KeyboardLayout::HanyuPinyin;
         }
         cfg
     }
@@ -999,6 +1026,48 @@ impl EngineRuntime {
         }
     }
 
+    /// Commonness tier for candidate ranking: 0 = everyday lexicon, 1 = Big5/CP950, 2 = rare.
+    fn candidate_commonness_tier(&self, ch: &str) -> u8 {
+        if self.lexicon.has_unigrams(&format!("@CR:{ch}"))
+            || !self.lexicon.find_bpmf_keys_for_char(ch).is_empty()
+        {
+            0u8
+        } else if win_ffi::is_cp950_encodable(ch) {
+            1u8
+        } else {
+            2u8
+        }
+    }
+
+    fn collect_prefix_hits(
+        cin: &CinTable,
+        eff_pat: &str,
+        seen: &mut HashSet<String>,
+        scan_limit: usize,
+    ) -> Vec<(usize, String)> {
+        let mut prefix_hits: Vec<(usize, String)> = Vec::new();
+        for (k, vals) in cin.entries.range(eff_pat.to_string()..) {
+            if !k.starts_with(eff_pat) {
+                break;
+            }
+            if k == eff_pat {
+                continue;
+            }
+            for v in vals {
+                if seen.insert(v.clone()) {
+                    prefix_hits.push((k.len(), v.clone()));
+                    if prefix_hits.len() >= scan_limit {
+                        return prefix_hits;
+                    }
+                }
+            }
+            if prefix_hits.len() >= scan_limit {
+                break;
+            }
+        }
+        prefix_hits
+    }
+
     fn lookup_generic_candidates(
         &self,
         module_id: &str,
@@ -1031,6 +1100,7 @@ impl EngineRuntime {
                 .any(|c| Some(c) == cfg.match_one_char || Some(c) == cfg.match_zero_or_more_char);
         let is_cangjie = module_id.eq_ignore_ascii_case("Generic-cj-cin")
             || module_id.eq_ignore_ascii_case("Generic-cj5-hk-cin");
+        let is_stroke5 = module_id.eq_ignore_ascii_case("Generic-stroke5-cin");
         // Never allow an all-wildcard query (e.g., lone `*` in Cangjie 5) to trigger an unbounded
         // full-table scan + Win32 CP950 check on the UI thread.
         let wc_limit = if has_wc && is_cangjie && !all_wc {
@@ -1083,54 +1153,49 @@ impl EngineRuntime {
                 if !placed.insert(ch.clone()) {
                     continue;
                 }
-                let tier = if self.lexicon.has_unigrams(&format!("@CR:{ch}"))
-                    || !self.lexicon.find_bpmf_keys_for_char(&ch).is_empty()
-                {
-                    0u8
-                } else if win_ffi::is_cp950_encodable(&ch) {
-                    1u8
-                } else {
-                    2u8
-                };
-                rest.push((tier, ch));
+                rest.push((self.candidate_commonness_tier(&ch), ch));
             }
             rest.sort_by_key(|(tier, _)| *tier);
             prioritized.extend(rest.into_iter().map(|(_, ch)| ch));
             cands = prioritized;
         }
-        // For Hong Kong 5-Stroke (`Generic-stroke5-cin`), also append prefix-matching characters
-        // (shortest stroke length first) so typing the first 3–6 strokes surfaces matching chars live.
-        if !has_wc
-            && module_id.eq_ignore_ascii_case("Generic-stroke5-cin")
-            && cands.len() < limit
-            && !eff_pat.is_empty()
-        {
+        // Prefix expansion for Cangjie 3/5 and 5-Stroke: incomplete codes still list characters
+        // whose full radical keys start with the typed prefix (pinyin-style progressive candidates).
+        // Ranking forever: exact match first, then common, then uncommon (shortest code within tier).
+        if !has_wc && (is_cangjie || is_stroke5) && !eff_pat.is_empty() {
             let mut seen: HashSet<String> = cands.iter().cloned().collect();
-            let mut prefix_hits: Vec<(usize, String)> = Vec::new();
-            for (k, vals) in cin.entries.range(eff_pat.clone()..) {
-                if !k.starts_with(&eff_pat) {
-                    break;
-                }
-                if k == &eff_pat {
-                    continue;
-                }
-                for v in vals {
-                    if seen.insert(v.clone()) {
-                        prefix_hits.push((k.len(), v.clone()));
-                        if prefix_hits.len() >= limit * 2 {
-                            break;
-                        }
+            let exact: Vec<String> = cands.drain(..).collect();
+            let scan_limit = if is_cangjie { limit.saturating_mul(4).max(64) } else { limit * 2 };
+            let mut prefix_hits = Self::collect_prefix_hits(cin, &eff_pat, &mut seen, scan_limit);
+            if is_cangjie {
+                // Exact → common → uncommon; within non-exact tiers prefer shorter Cangjie codes.
+                let mut common: Vec<(usize, String)> = Vec::new();
+                let mut uncommon: Vec<(usize, String)> = Vec::new();
+                for (len, ch) in prefix_hits.drain(..) {
+                    if self.candidate_commonness_tier(&ch) == 0 {
+                        common.push((len, ch));
+                    } else {
+                        uncommon.push((len, ch));
                     }
                 }
-                if prefix_hits.len() >= limit * 2 {
-                    break;
+                common.sort_by_key(|(len, _)| *len);
+                uncommon.sort_by_key(|(len, _)| *len);
+                cands.extend(exact);
+                for (_, ch) in common.into_iter().chain(uncommon.into_iter()) {
+                    cands.push(ch);
+                    if cands.len() >= limit {
+                        break;
+                    }
                 }
-            }
-            prefix_hits.sort_by_key(|(len, _)| *len);
-            for (_, v) in prefix_hits {
-                cands.push(v);
-                if cands.len() >= limit {
-                    break;
+            } else {
+                // 5-Stroke: shortest stroke length first after exact matches.
+                prefix_hits.sort_by_key(|(len, _)| *len);
+                cands.extend(exact);
+                for (_, v) in prefix_hits {
+                    cands.push(v);
+                    if cands.len() >= limit {
+                        break;
+                    }
                 }
             }
         }
@@ -1146,21 +1211,34 @@ impl EngineRuntime {
             if let Some(ordered) = self
                 .user_cache
                 .generic_orders
-                .get(&(module_id.to_string(), eff_pat))
+                .get(&(module_id.to_string(), eff_pat.clone()))
             {
-                let mut reordered = Vec::with_capacity(cands.len());
+                // Dynamic frequency reorders within the exact-match block only so prefix
+                // common/uncommon tiers stay after all exact hits.
+                let exact_set: HashSet<String> = cin.lookup_exact(&eff_pat).into_iter().collect();
+                let mut exact_block: Vec<String> = Vec::new();
+                let mut rest_block: Vec<String> = Vec::new();
+                for c in cands {
+                    if exact_set.contains(&c) {
+                        exact_block.push(c);
+                    } else {
+                        rest_block.push(c);
+                    }
+                }
+                let mut reordered = Vec::with_capacity(exact_block.len() + rest_block.len());
                 let mut seen: HashSet<&str> = HashSet::new();
                 for entry in ordered {
                     let preferred = entry.candidate.as_str();
-                    if cands.iter().any(|c| c == preferred) && seen.insert(preferred) {
+                    if exact_block.iter().any(|c| c == preferred) && seen.insert(preferred) {
                         reordered.push(entry.candidate.clone());
                     }
                 }
-                for orig in &cands {
+                for orig in &exact_block {
                     if seen.insert(orig.as_str()) {
                         reordered.push(orig.clone());
                     }
                 }
+                reordered.extend(rest_block);
                 cands = reordered;
             }
         }
@@ -1557,8 +1635,10 @@ impl EngineRuntime {
             return format!("{label}{rev_word} {label_target}: {}", per_char.join(" · "));
         }
         if target == "Mandarin-bpmf-cin-HanyuPinyin" {
-            let active_is_pinyin = (active_im == "SmartMandarin"
-                && self.smart_mandarin_config().layout == KeyboardLayout::HanyuPinyin)
+            let active_is_pinyin = active_im == "MandarinPinyin"
+                || (EngineRuntime::is_smart_mandarin_family(active_im)
+                    && self.smart_mandarin_config_for(active_im).layout
+                        == KeyboardLayout::HanyuPinyin)
                 || (active_im == "TraditionalMandarin"
                     && self.traditional_mandarin_config().layout == KeyboardLayout::HanyuPinyin);
             if active_is_pinyin {
@@ -1945,8 +2025,8 @@ impl EngineSession {
                     cfg.allow_numeric_tone_input,
                 );
             }
-            "SmartMandarin" => {
-                let cfg = rt.smart_mandarin_config();
+            id if EngineRuntime::is_smart_mandarin_family(id) => {
+                let cfg = rt.smart_mandarin_config_for(id);
                 self.smart.max_buffer_len = cfg.buffer_size;
                 self.smart.cursor_at_end_of_target_block = cfg.cursor_at_end_of_target_block;
                 if self.bpmf.layout() != cfg.layout {
@@ -2134,7 +2214,7 @@ impl EngineSession {
             CandidateState::None => false,
             CandidateState::Smart(choices) => {
                 if let Some(choice) = choices.get(global_idx) {
-                    let cfg = rt.smart_mandarin_config();
+                    let cfg = rt.smart_mandarin_config_for(&self.active_im);
                     self.smart.apply_candidate_choice(
                         choice,
                         cfg.move_cursor_after_selection,
@@ -2332,7 +2412,9 @@ impl EngineSession {
         let active = self.active_im.clone();
         let handled = match active.as_str() {
             "SmartCantonese" => self.handle_smart_cantonese_key(rt, key_code, ov_modifiers),
-            "SmartMandarin" => self.handle_smart_mandarin_key(rt, key_code, ov_modifiers),
+            id if EngineRuntime::is_smart_mandarin_family(id) => {
+                self.handle_smart_mandarin_key(rt, key_code, ov_modifiers)
+            }
             "TraditionalMandarin" => {
                 self.handle_traditional_mandarin_key(rt, key_code, ov_modifiers)
             }
@@ -3057,7 +3139,10 @@ impl EngineSession {
             }
             KEY_SPACE => match &self.candidates {
                 CandidateState::Smart(_) => {
-                    if rt.smart_mandarin_config().use_space_as_first_candidate {
+                    if rt
+                        .smart_mandarin_config_for(&self.active_im)
+                        .use_space_as_first_candidate
+                    {
                         let global = self.cand_page * self.per_page() + self.cand_highlight;
                         Some(self.apply_candidate_index(rt, global))
                     } else {
@@ -4427,7 +4512,7 @@ impl EngineSession {
         key_code: u32,
         ov_modifiers: u32,
     ) -> bool {
-        let cfg = rt.smart_mandarin_config();
+        let cfg = rt.smart_mandarin_config_for(&self.active_im);
         let ctrl = (ov_modifiers & MOD_CTRL) != 0;
         let alt = (ov_modifiers & (MOD_ALT | MOD_OPT)) != 0;
         let shift = (ov_modifiers & MOD_SHIFT) != 0;
@@ -4875,9 +4960,9 @@ impl EngineSession {
                         if hits.len() == 1 {
                             self.finalize_commit(rt, &hits[0]);
                         } else {
-                            let cfg = rt.smart_mandarin_config();
+                            let cfg = rt.smart_mandarin_config_for(&self.active_im);
                             self.candidates = CandidateState::Traditional(hits);
-                            self.cand_sel_keys = cfg.selection_keys;
+                            self.cand_sel_keys = cfg.selection_keys.clone();
                             self.cand_page = 0;
                             self.cand_highlight = 0;
                             self.state_changed = true;
@@ -5444,7 +5529,7 @@ impl EngineSession {
             snap.composing_text = text;
             snap.cursor_index_utf16 = cursor_u16;
             snap.solid_highlight_ranges = highlights;
-        } else if self.active_im == "SmartMandarin" {
+        } else if EngineRuntime::is_smart_mandarin_family(&self.active_im) {
             let active_reading = self.bpmf.composed_string();
             let reading_u16 = active_reading.encode_utf16().count();
             let (text, cursor_u16, highlights) = self.smart.build_utf16_view(&active_reading);
@@ -6651,7 +6736,14 @@ aA 大小混合
         fs::create_dir_all(&user_dir).unwrap();
         let mut rt = EngineRuntime::initialize(data_dir, user_dir.clone(), "zh_HK".to_string())
             .expect("init zh_HK rt");
-        assert_eq!(rt.available_input_methods().len(), 8);
+        assert_eq!(rt.available_input_methods().len(), 9);
+        assert!(
+            rt.available_input_methods()
+                .iter()
+                .any(|m| m.identifier == "MandarinPinyin"
+                    && (m.localized_name == "普通話拼音" || m.localized_name == "Mandarin Pinyin")),
+            "MandarinPinyin must be advertised as a first-class input method"
+        );
 
         // 1. SmartCantonese (default Yale): continuous sentence + low-h + abbreviations + fuzzy + OneKey `y`
         assert!(rt.set_primary_input_method("SmartCantonese"));
@@ -6988,7 +7080,7 @@ aA 大小混合
         sess.handle_ov_key(&mut rt, b'?' as u32, MOD_SHIFT, "");
         let wc_commit = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
         assert_eq!(wc_commit.committed_text, "明");
-        // Type 'a' -> Space opens 2-candidate panel [日, 曰] -> pressing ',' auto-commits 日＋，
+        // Type 'a' (live prefix panel [日, 曰, 明]) -> Space locks -> ',' auto-commits 日＋，
         sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
         let panel = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
         assert!(panel.candidate_visible);
@@ -7744,9 +7836,18 @@ go 哥
         assert_eq!(ov_comma.committed_text, "，");
         let ov_semi = sess.handle_ov_key(&mut rt, b';' as u32, 0, "");
         assert_eq!(ov_semi.committed_text, ";", "Mixed-width override table must emit half-width ';'");
-        // Typing 'a' + Space under BIG-5 filter must filter out non-Big5 Plane-2 `𨋢` and commit sole remaining `日`!
-        sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
-        let big5_only = sess.handle_ov_key(&mut rt, KEY_SPACE, 0, "");
+        // Typing 'a' under BIG-5 filter: exact `日` first, prefix `明` after; Plane-2 `𨋢` hidden.
+        // Live ComposeWhileTyping opens the panel; pick `1` to commit exact `日`.
+        let big5_panel = sess.handle_ov_key(&mut rt, b'a' as u32, 0, "");
+        assert!(
+            big5_panel.candidate_visible
+                && big5_panel.candidates.first().map(|s| s.as_str()) == Some("日")
+                && big5_panel.candidates.iter().any(|c| c == "明")
+                && !big5_panel.candidates.iter().any(|c| c == "𨋢"),
+            "BIG-5 Cangjie prefix panel must keep exact 日 first, include prefix 明, hide 𨋢; got {:?}",
+            big5_panel.candidates
+        );
+        let big5_only = sess.handle_ov_key(&mut rt, b'1' as u32, 0, "");
         assert_eq!(big5_only.committed_text, "日");
 
         drop(sess);
@@ -8158,6 +8259,122 @@ go 哥
             rt.lexicon.decoded_system_cin_count(),
             1,
             "Typing in Generic-cj5-hk-cin must lazily decode only 1 of 2 system .cin tables"
+        );
+
+        drop(sess);
+        drop(rt);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_cangjie_prefix_candidates_exact_common_uncommon_and_mandarin_pinyin() {
+        let root = std::env::temp_dir().join(format!(
+            "kk_cj_prefix_pinyin_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let data_dir = root.join("data");
+        let user_dir = root.join("user");
+        fs::create_dir_all(data_dir.join("Databases")).unwrap();
+        fs::create_dir_all(&user_dir).unwrap();
+
+        // Cangjie key `o` (人): exact `人`, common prefix `你`/`係`, uncommon rare extension.
+        let cj5 = CinTable::parse_str(
+            "Generic-cj5-hk-cin",
+            "%gen_inp\n%ename Cangjie5HK\n%tcname 倉頡五代（香港）\n%selkey 1234567890\n%keyname begin\no 人\nn 弓\nf 火\nh 竹\nv 女\n%keyname end\n%chardef begin\no 人\nonf 你\nohvf 係\nozzz 𨋢\n%chardef end\n",
+        )
+        .unwrap();
+        let cj3 = CinTable::parse_str(
+            "Generic-cj-cin",
+            "%gen_inp\n%ename Cangjie3\n%tcname 倉頡三代\n%selkey 1234567890\n%keyname begin\no 人\nn 弓\nf 火\n%keyname end\n%chardef begin\no 人\nonf 你\n%chardef end\n",
+        )
+        .unwrap();
+        let mut unigrams = BTreeMap::new();
+        unigrams.insert(
+            "@CR:你".to_string(),
+            vec![("nei5".to_string(), -1.5f32, 0.0f32)],
+        );
+        unigrams.insert(
+            "@CR:係".to_string(),
+            vec![("hai6".to_string(), -1.6f32, 0.0f32)],
+        );
+        // Incomplete Mandarin pinyin `ni3` -> 你 via BPMF absolute-order unigrams.
+        let ni3 = crate::mandarin::KeyboardLayout::HanyuPinyin
+            .syllable_from_key_sequence("ni3")
+            .absolute_order_string();
+        unigrams.insert(ni3.clone(), vec![("你".to_string(), -1.2f32, 0.0f32)]);
+        let mut bpmf_fwd = BTreeMap::new();
+        bpmf_fwd.insert(ni3, vec!["你".to_string()]);
+
+        let klm_bytes = crate::klm::build_klm_bytes(&crate::klm::KlmBuildInput {
+            version: "2.3.2-prefix-pinyin".to_string(),
+            unigrams,
+            bigrams: Vec::new(),
+            bpmf_fwd,
+            bpmf_rev: BTreeMap::new(),
+            assoc: BTreeMap::new(),
+            tc2sc_stage0: BTreeMap::new(),
+            tc2sc_stage1: BTreeMap::new(),
+            system_cins: vec![cj5, cj3],
+            canned_messages_xml: String::new(),
+        })
+        .unwrap();
+        fs::write(data_dir.join("Databases").join("KeyKeyLexicon.klm"), &klm_bytes).unwrap();
+
+        let mut rt = EngineRuntime::initialize(data_dir, user_dir, "zh_HK".to_string()).unwrap();
+        assert!(
+            rt.available_input_methods()
+                .iter()
+                .any(|m| m.identifier == "MandarinPinyin" && m.localized_name == "普通話拼音")
+        );
+
+        // 1. Cangjie 5: typing `o` (人) live-lists exact → common → uncommon.
+        assert!(rt.set_primary_input_method("Generic-cj5-hk-cin"));
+        let mut sess = EngineSession::new();
+        sess.activate(&mut rt);
+        let o_panel = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        assert!(
+            o_panel.candidate_visible && o_panel.candidates.len() >= 3,
+            "Cangjie 5 must auto-compose prefix candidates on `o`, got {:?}",
+            o_panel.candidates
+        );
+        assert_eq!(o_panel.candidates[0], "人", "exact match must rank first");
+        let pos_ni = o_panel.candidates.iter().position(|c| c == "你").unwrap();
+        let pos_hai = o_panel.candidates.iter().position(|c| c == "係").unwrap();
+        let pos_rare = o_panel.candidates.iter().position(|c| c == "𨋢").unwrap();
+        assert!(
+            pos_ni > 0 && pos_hai > 0 && pos_ni.min(pos_hai) < pos_rare,
+            "common prefix chars must precede uncommon; got {:?}",
+            o_panel.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 2. Cangjie 3: same live prefix behavior on `o`.
+        assert!(rt.set_primary_input_method("Generic-cj-cin"));
+        sess.deactivate(&mut rt);
+        sess.activate(&mut rt);
+        let o3 = sess.handle_ov_key(&mut rt, b'o' as u32, 0, "");
+        assert!(
+            o3.candidate_visible
+                && o3.candidates.first().map(|s| s.as_str()) == Some("人")
+                && o3.candidates.iter().any(|c| c == "你"),
+            "Cangjie 3 prefix panel must list exact 人 then prefix 你; got {:?}",
+            o3.candidates
+        );
+        sess.handle_ov_key(&mut rt, KEY_ESC, 0, "");
+
+        // 3. Mandarin Pinyin IM: Hanyu Pinyin `ni3` commits 你.
+        assert!(rt.set_primary_input_method("MandarinPinyin"));
+        sess.deactivate(&mut rt);
+        sess.activate(&mut rt);
+        for b in b"ni3" {
+            sess.handle_ov_key(&mut rt, *b as u32, 0, "");
+        }
+        let py = sess.handle_ov_key(&mut rt, KEY_RETURN, 0, "");
+        assert_eq!(
+            py.committed_text, "你",
+            "MandarinPinyin must accept Hanyu Pinyin `ni3` -> 你, got composing='{}' committed='{}'",
+            py.composing_text, py.committed_text
         );
 
         drop(sess);

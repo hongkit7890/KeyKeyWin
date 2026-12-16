@@ -2046,7 +2046,7 @@ namespace KeyKeyPreferences
             };
             AddRow(cjGrid, null, _chkCjClearOnError);
 
-            _chkCjAutoCompose = new CheckBox { Text = T("打字時同時組字", "打字时同时组字", "Auto compose on typing."), AutoSize = true };
+            _chkCjAutoCompose = new CheckBox { Text = T("打字時同時組字（未完成字碼亦顯示候選）", "打字时同时组字（未完成字码亦显示候选）", "Auto compose on typing (show prefix candidates)."), AutoSize = true };
             _chkCjAutoCompose.CheckedChanged += (s, e) =>
             {
                 if (_loadingCjSimplex) return;
@@ -3836,6 +3836,7 @@ namespace KeyKeyPreferences
             add("Generic-cj-cin", T("倉頡三代", "仓颉三代", "Cangjie 3"));
             add("Generic-stroke5-cin", T("五筆畫", "五笔画", "5-Stroke"));
             add("SmartMandarin", T("好打注音", "好打注音", "Smart Phonetic"));
+            add("MandarinPinyin", T("普通話拼音", "普通话拼音", "Mandarin Pinyin"));
             add("TraditionalMandarin", T("傳統注音", "传统注音", "Traditional Phonetic"));
 
             for (int i = 0; i < _installedGenericCins.Count; ++i)
@@ -4233,8 +4234,8 @@ namespace KeyKeyPreferences
             {
                 if (_cjDoc != null)
                 {
-                    bool cjAuto = _cjDoc.GetBool("ComposeWhileTyping", false);
-                    bool cjClear = _cjDoc.GetBool("ClearReadingBufferAtCompositionError", true);
+                    bool cjAuto = _cjDoc.GetBool("ComposeWhileTyping", true);
+                    bool cjClear = _cjDoc.GetBool("ClearReadingBufferAtCompositionError", false);
                     if (cjAuto && cjClear)
                     {
                         cjClear = false;
